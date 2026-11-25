@@ -134,6 +134,22 @@ tr.late td{background:var(--bad-soft)}
 .linkbtn{background:none;border:0;padding:0;color:var(--fg);font:inherit;text-align:left;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
 .pill.warnp{background:var(--ochre-soft);color:var(--ochre)}
 @media (max-width:640px){.hide-sm{display:none}}
+/* Trilha de acesso */
+.pill.badp{background:var(--bad-soft);color:var(--bad)}
+.passos{display:grid;gap:8px}
+.passo{border:1px solid var(--line);border-radius:8px;background:var(--surface);min-width:0}
+.passo.concluido{background:var(--sunk)}
+.passo.concluido .tt{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
+.passo summary{list-style:none;display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;padding:10px 12px;cursor:pointer}
+.passo summary::-webkit-details-marker{display:none}
+.passo summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px}
+.passo .tt{font-weight:700;flex:1 1 240px;min-width:0;line-height:1.35}
+.passo .meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:.8rem}
+.passo .meta .resp{margin-left:0}
+.passo .corpo{padding:2px 12px 12px;display:grid;gap:8px;font-size:.92rem;border-top:1px dashed var(--line);padding-top:10px}
+.passo .corpo a{color:var(--accent);font-weight:700}
+.bar.meta{position:relative}
+.bar.meta::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--fg);opacity:.55}
 .note{font-size:.85rem;color:var(--muted);border-left:3px solid var(--ochre);padding:4px 0 4px 10px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -176,7 +192,7 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "1057930729110",
   appId: "1:1057930729110:web:dca69c4c0ebd2230d4d4b7"
 };
-const VERSAO = "v5-2026-11-05";
+const VERSAO = "v6-2026-11-25";
 
 /* ===================== utilidades ===================== */
 const DEMO = !FIREBASE_CONFIG.apiKey || FIREBASE_CONFIG.apiKey === "COLE_AQUI" || typeof firebase === "undefined";
@@ -312,7 +328,8 @@ function visao5anos(plano) {
 
 /* ===================== estado e roteamento ===================== */
 const S = { tab: "painel", tarefas: [], caixa: [], plano: null, user: null, filtroResp: "", filtroArea: "", mesCaixa: hoje().slice(0, 7),
-  finFixas: [], finLanc: [], finSaldos: [], finPlan: [], finCfg: null, finAba: "Marco", finMes: hoje().slice(0, 7) };
+  finFixas: [], finLanc: [], finSaldos: [], finPlan: [], finCfg: null, finAba: "Marco", finMes: hoje().slice(0, 7),
+  trilha: null, trFiltro: { prog: "", fase: "" }, trAbertos: new Set() };
 let DB, unsubs = [];
 
 function go(tab) {
@@ -391,6 +408,7 @@ function viewPainel() {
     const rc = PESSOAS_FIN.map(p => resumoPessoa(p, mes)), sob = rc.reduce((a, r) => a + r.renda - r.desp, 0);
     if (sob < 0) alertas.push(["bad", `As finanças da casa fecham ${rotuloMes(mes)} no negativo (${brl(sob)}). Veja a aba Finanças.`]);
   }
+  alertasTrilha().forEach(a => alertas.push(a));
   const ub = S.sis?.ultimoBackup;
   if (!ub || (Date.parse(h) - Date.parse(ub)) / 864e5 > 30) alertas.push(["warn", ub ? `Último backup em ${esc(ub.split("-").reverse().join("/"))}. Faça o backup do mês (botão no fim do Painel).` : "Nenhum backup feito ainda. Use o botão Baixar backup no fim do Painel."]);
   if (!alertas.length) alertas.push(["ok", "Nada atrasado. Siga com as tarefas da semana."]);
@@ -448,6 +466,7 @@ function viewPlano() {
         ${f.portao.length ? `<ul class="gate">${f.portao.map((g, gi) => `<li><label><input type="checkbox" data-gate="${f.id}:${gi}" ${g.ok ? "checked" : ""}> ${esc(g.t)}</label></li>`).join("")}</ul>` : ""}</div>
     </div>`).join("")}
   </div>
+  ${viewTrilha()}
 
   <div class="panel" style="margin-top:14px"><h2>Premissas</h2>
     <form id="fPrem">
@@ -494,6 +513,7 @@ function graficoCaixa(proj) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Caixa do projeto, reserva e renda rural nos próximos 24 meses">${ticks}${xl}${line("reserva", "var(--ochre)", 2)}${line("liquido", "var(--muted)", 1.5)}${line("caixa", "var(--accent)", 2.5)}<circle cx="${X(last)}" cy="${Y(proj[last].caixa)}" r="4" fill="var(--accent)"/></svg>`;
 }
 function bindPlano() {
+  bindTrilha();
   document.querySelectorAll("[data-fase]").forEach(b => b.addEventListener("click", () => salvarPlano({ ...S.plano, faseAtual: b.dataset.fase })));
   document.querySelectorAll("[data-gate]").forEach(cb => cb.addEventListener("change", () => {
     const [fid, gi] = cb.dataset.gate.split(":");
@@ -517,6 +537,227 @@ function bindPlano() {
 async function salvarPlano(novo) {
   S.plano = novo; render();
   try { await DB.set("config", "plano", novo); toast("Plano salvo."); } catch (e) { toast("Não foi possível salvar o plano."); }
+}
+
+/* ===================== trilha de acesso (PRONAF, PNAE, inspeção, Agro é Social) ===================== */
+const PROGS = ["CAF/PRONAF", "PNAE", "Inspeção", "Agro é Social"];
+const PROG_AREA = { "CAF/PRONAF": "Regularização", "PNAE": "Comercial", "Inspeção": "Regularização", "Agro é Social": "Regularização" };
+const ST_TRILHA = [["nao", "Não iniciado"], ["andamento", "Em andamento"], ["concluido", "Concluído"], ["bloqueado", "Bloqueado"]];
+const ST_PILL = { nao: "", andamento: "warnp", concluido: "on", bloqueado: "badp" };
+const LK = {
+  caf: "https://www.gov.br/pt-br/servicos/cadastrar-se-no-caf-cadastro-nacional-da-agricultura-familiar",
+  emater: "https://goias.gov.br/emater/credito-rural/",
+  susaf: "https://goias.gov.br/agrodefesa/agrodefesa-lanca-selo-do-susaf-go-para-ampliar-mercado-e-garantir-alimentos-mais-seguros/",
+  agrodefesa: "https://goias.gov.br/agrodefesa/inspecao-de-produtos-de-origem-animal/",
+  sim: "https://goias.gov.br/agricultura/wp-content/uploads/sites/50/2026/03/CARTILHA-DE-ORIENTACOES-PARA-REGISTRO-DE-AGROINDUSTRIAS-NO-SIM.pdf",
+  social: "https://goias.gov.br/agricultura/?p=57388",
+  pnae: "https://www.gov.br/fnde/pt-br/acesso-a-informacao/acoes-e-programas/programas/pnae/agricultura-familiar-no-pnae",
+  pronaf: "https://www.gov.br/mda/pt-br/acesso-a-informacao/acoes-e-programas/programas-projetos-acoes-obras-e-atividades/plano-safra-da-agricultura-familiar/documentos/Pronaf20262027ResumoLinhas.pdf",
+  maisAlim: "https://www.bndes.gov.br/wps/portal/site/home/financiamento/produto/PRONAF-mais-alimentos",
+  economia: "https://www.economia.go.gov.br/"
+};
+const DOCS_MARINA = ["RG e CPF da Marina", "Comprovante de residência", "Certidão de casamento", "Última declaração de IR ou autodeclaração de renda", "Dados bancários"];
+// [fase, programa, título, responsável, prazo, onde ir, explicação, link, documentos, confirmar na Emater]
+const TRILHA_PADRAO = [
+  ["f0", "CAF/PRONAF", "Visita à Emater de Cidade Ocidental", "Casal", "2026-12-12", "Emater Goiás — unidade local de Cidade Ocidental", "Levar 3 perguntas: (1) Pantaleão e Delma já têm CAF? (2) Como fica o enquadramento do Marco e da Marina na transição, morando em casas separadas? (3) O município tem SIM ou aderiu ao Susaf-GO? Pedir também assistência técnica (ATER) para o galinheiro.", LK.emater, ["RG e CPF da Marina", "Matrícula ou CCIR do imóvel (cópia)"], false],
+  ["f0", "CAF/PRONAF", "Contrato de comodato com Pantaleão e Delma", "Marco", "2027-01-15", "Cartório de notas (reconhecimento de firma)", "Comodato escrito, com prazo de 5 a 10 anos (maior que qualquer financiamento), descrevendo a área cedida ao galinheiro e à horta. É o documento que comprova o uso da terra no CAF e no banco.", LK.caf, ["Matrícula atualizada do imóvel", "CCIR", "ITR dos últimos anos", "RG e CPF de Pantaleão e Delma", "RG e CPF da Marina", "Minuta do comodato revisada"], false],
+  ["f0", "Inspeção", "Descobrir se Cidade Ocidental tem SIM ou aderiu ao Susaf-GO", "Marco", "2026-12-19", "Secretaria Municipal de Agricultura · Agrodefesa (62) 3201-8578", "O SIM permite vender só dentro do município; o SIE, em todo o estado de Goiás; com o Susaf, o SIM municipal passa a valer como o SIE. Perguntar também o que é exigido para vender ovos no DF.", LK.susaf, [], false],
+  ["f0", "Agro é Social", "Inscrição no curso de avicultura do Agro é Social", "Marina", "2027-01-31", "Emater Goiás — unidade local", "Programa do governo de Goiás: capacitação gratuita e Crédito Social de até R$ 5 mil para quem cumpre os critérios socioeconômicos. Perguntar se vocês se enquadram e quando abre turma na região.", LK.social, ["RG e CPF da Marina", "Comprovante de residência"], true],
+  ["f0", "CAF/PRONAF", "Separar os documentos da Marina", "Marina", "2027-01-31", "Em casa", "Ter tudo pronto e conferido evita idas e voltas na Emater e no banco. Marque aqui o que já está separado.", "", DOCS_MARINA, false],
+  ["f1", "Inspeção", "Cadastrar a granja na Agrodefesa", "Marco", "2027-02-28", "Agrodefesa — serviço veterinário oficial", "Granjas de postura comercial precisam de cadastro ou registro no serviço veterinário estadual, com regras de biosseguridade. Confirmar as exigências para pequena escala antes de comprar as aves.", LK.agrodefesa, ["Contrato de comodato", "Croqui do galinheiro", "Nota fiscal das pintainhas (incubatório)"], true],
+  ["f1", "CAF/PRONAF", "Registrar produção, custos e vendas todos os dias", "Casal", "2027-03-31", "Aba Caixa desta plataforma", "Cada venda lançada no Caixa vira prova de renda rural e alimenta o medidor do CAF. Sem histórico não existe projeto de crédito.", "", [], false],
+  ["f1", "PNAE", "Inscrição de produtor rural para emitir nota fiscal", "Marina", "2027-04-30", "Secretaria da Economia de Goiás", "Para vender ao PNAE e a mercados é preciso nota fiscal de produtor (ou nota avulsa). Confirmar na Emater o caminho mais simples para o caso de vocês.", LK.economia, ["RG e CPF da Marina", "Contrato de comodato", "Comprovante de endereço do imóvel"], true],
+  ["f1", "Agro é Social", "Pedir o Crédito Social, se elegível", "Marina", "2027-05-31", "Emater Goiás", "O crédito é usado em lojas credenciadas: comedouros, bebedouros, tela, ninhos.", LK.social, [], true],
+  ["f1", "CAF/PRONAF", "Fechar o custo por dúzia e a margem do piloto", "Marco", "2027-08-31", "Aba Plano e aba Caixa", "É a base do projeto técnico do PRONAF: o banco e a Emater querem ver custo, preço e margem reais, não estimados.", "", [], false],
+  ["f2", "CAF/PRONAF", "Emitir o CAF (Marina titular)", "Marina", "2027-10-31", "Emater Goiás", "Pedir quando o medidor passar de 50%. É gratuito e vale 3 anos. Depois de emitido, preencha a data de emissão aqui na trilha para receber o aviso de renovação.", LK.caf, ["Contrato de comodato com firma reconhecida", "Documentos da Marina", "Relatório de vendas do Caixa (renda do estabelecimento)", "Comprovantes da renda de fora"], false],
+  ["f2", "Inspeção", "Registrar os ovos no SIM, Susaf ou SIE", "Marco", "2028-01-31", "Prefeitura (SIM) ou Agrodefesa (SIE)", "Exige projeto do local de classificação e embalagem, memorial descritivo e responsável técnico. Comece pela cartilha da Seapa.", LK.sim, ["Croqui da sala de ovos", "Memorial descritivo", "Análise da água", "Licença ambiental, se exigida"], true],
+  ["f2", "PNAE", "Mapear as chamadas públicas do PNAE na região", "Marina", "2027-11-30", "Secretarias de Educação de Cidade Ocidental, Valparaíso, Luziânia e Novo Gama", "Cada prefeitura publica chamadas públicas e compra até R$ 40 mil por ano de cada agricultor. Cadastre as datas na lista \"Chamadas do PNAE\" para receber o alerta no Painel.", LK.pnae, [], false],
+  ["f2", "PNAE", "Enviar o 1º projeto de venda ao PNAE", "Marina", "2028-03-31", "Secretaria de Educação da prefeitura", "O projeto de venda diz quantas dúzias, em que meses e a que preço. A prefeitura publica o preço de referência na chamada.", LK.pnae, ["CAF ativo", "Projeto de venda assinado", "Comprovante de inspeção sanitária", "Inscrição para emitir nota fiscal"], false],
+  ["f2", "CAF/PRONAF", "Abrir relacionamento de crédito rural (BB ou Sicoob)", "Marina", "2028-04-30", "Banco do Brasil ou cooperativa de crédito", "A Emater é agente de crédito rural do Banco do Brasil. A conta deve estar no nome da titular do CAF.", LK.emater, ["CAF ativo", "Documentos da Marina"], false],
+  ["f3", "CAF/PRONAF", "Projeto de custeio do PRONAF (ração)", "Marina", "2028-07-31", "Emater + banco", "Na safra 2026/27, o custeio da avicultura de postura é de 2% ao ano, com prazo de 11 meses a 3 anos. As taxas mudam a cada Plano Safra: confira antes. Só contratar se o piloto mostrou margem.", LK.pronaf, ["CAF ativo", "Projeto técnico", "Histórico de vendas e custos"], false],
+  ["f3", "CAF/PRONAF", "Pronaf Mulher / Mais Alimentos para o galpão", "Marina", "2028-09-30", "Emater + banco", "Investimento de até 10 anos, com 3 de carência, a 2% ao ano na safra 2026/27. Avaliar o Pronaf Mulher com a Marina como titular.", LK.maisAlim, ["CAF ativo", "Projeto técnico", "Orçamentos do galpão e equipamentos"], false],
+  ["f3", "CAF/PRONAF", "Acompanhar as parcelas do financiamento", "Marina", "2028-12-31", "Aba Finanças", "Cadastre as parcelas em Finanças → Planejados para que entrem na previsão dos próximos 12 meses.", "", [], false],
+  ["f3", "CAF/PRONAF", "Renovar o CAF antes de vencer", "Marina", "", "Emater Goiás", "O CAF vale 3 anos. O Painel avisa 60 dias antes do vencimento, a partir da data de emissão preenchida na trilha.", LK.caf, [], false],
+  ["f3", "PNAE", "Vender ao PNAE em mais prefeituras", "Marina", "2029-03-31", "Secretarias de Educação da região", "O limite de R$ 40 mil por ano vale para cada prefeitura separadamente: mais prefeituras, mais venda garantida.", LK.pnae, [], false]
+].map(([fase, prog, titulo, resp, prazo, orgao, explica, link, docs, confirmar], i) => ({ id: "p" + String(i + 1).padStart(2, "0"), fase, prog, titulo, resp, prazo, orgao, explica, link, docs: docs.map(t => ({ t, ok: false })), confirmar, status: "nao", tarefaId: "" }));
+
+const dBR = s => s ? String(s).split("-").reverse().join("/") : "—";
+const linkSeguro = u => /^https:\/\/[^\s"<>]+$/i.test(u || "") ? u : "";
+function stPasso(p) {
+  const t = p.tarefaId && S.tarefas.find(x => x.id === p.tarefaId);
+  if (t && t.status === "feito") return "concluido";
+  if (t && (p.status || "nao") === "nao" && t.status !== "afazer") return "andamento";
+  return p.status || "nao";
+}
+function vencCAF(d) { const [y, m, dd] = d.split("-"); return `${Number(y) + 3}-${m}-${m === "02" && dd === "29" ? "28" : dd}`; }
+// Renda bruta da roça (entradas do Caixa, sem aportes) contra a renda de fora do Marco e da Marina, nos últimos 12 meses.
+function medidorCAF() {
+  const fim = mesHoje(), ini = somaMes(fim, -11);
+  const noPeriodo = c => { const m = (c.data || "").slice(0, 7); return m >= ini && m <= fim; };
+  const rural = soma(S.caixa.filter(c => c.tipo === "entrada" && c.categoria !== "Aporte do casal" && noPeriodo(c)).map(c => c.valor));
+  let fora = 0; for (let i = 0; i < 12; i++) { const m = somaMes(ini, i); PESSOAS_FIN.forEach(p => { fora += resumoPessoa(p, m).renda; }); }
+  const tot = rural + fora;
+  return { rural, fora, pct: tot > 0 ? rural / tot * 100 : 0, ini, fim };
+}
+function alertasTrilha() {
+  const tr = S.trilha, out = []; if (!tr || !Array.isArray(tr.passos)) return out;
+  const h = hoje(), sete = hoje(7);
+  const abertos = tr.passos.filter(p => stPasso(p) !== "concluido" && p.prazo).sort((a, b) => a.prazo < b.prazo ? -1 : 1);
+  abertos.filter(p => p.prazo < h).slice(0, 3).forEach(p => out.push(["bad", `Trilha atrasada: <b>${esc(p.titulo)}</b> (${esc(p.resp)}, prazo ${dBR(p.prazo)})`]));
+  abertos.filter(p => p.prazo >= h && p.prazo <= sete).slice(0, 3).forEach(p => out.push(["warn", `Trilha: <b>${esc(p.titulo)}</b> vence em ${dBR(p.prazo)} (${esc(p.resp)})`]));
+  if (tr.cafEmitido) {
+    const v = vencCAF(tr.cafEmitido), dias = Math.ceil((Date.parse(v) - Date.parse(h)) / 864e5);
+    if (dias <= 60) out.push([dias < 0 ? "bad" : "warn", dias < 0 ? `O CAF venceu em ${dBR(v)}. Renove na Emater para não perder PRONAF e PNAE.` : `O CAF vence em ${dBR(v)} (${dias} dias). Agende a renovação na Emater.`]);
+  }
+  const md = medidorCAF();
+  if (!tr.cafEmitido && md.rural > 0 && md.pct >= 50) out.push(["ok", `Medidor do CAF em ${num(md.pct)}%: a renda da roça já é metade ou mais da renda da família. Hora de pedir o CAF na Emater.`]);
+  (tr.chamadas || []).filter(c => c.fecha && c.fecha >= h && (!c.abre || c.abre <= sete)).forEach(c => out.push(["warn", `Chamada do PNAE ${c.abre && c.abre > h ? `abre em ${dBR(c.abre)}` : "aberta"}: <b>${esc(c.prefeitura)}</b>, até ${dBR(c.fecha)}.`]));
+  return out;
+}
+function viewTrilha() {
+  const tr = S.trilha;
+  const cab = `<h2 style="margin:0">Trilha de acesso</h2>`;
+  if (!tr || !Array.isArray(tr.passos)) return `<div class="panel" style="margin-top:14px">${cab}
+    <p class="hint" style="margin-top:8px;max-width:70ch">Passo a passo para chegar ao CAF, ao PRONAF, à venda para a merenda escolar (PNAE), à inspeção dos ovos e ao Agro é Social, com a Marina como titular. Vocês podem editar, apagar ou incluir passos depois.</p>
+    <div class="row" style="margin-top:10px"><button class="btn" type="button" id="trSeed">Carregar a trilha pronta (20 passos)</button></div></div>`;
+  const md = medidorCAF(), F = S.trFiltro, h = hoje();
+  const pctC = Math.min(100, md.pct);
+  const lista = tr.passos.filter(p => (!F.prog || p.prog === F.prog) && (!F.fase || p.fase === F.fase));
+  const prog = PROGS.map(pg => { const ps = tr.passos.filter(p => p.prog === pg); return [pg, ps.filter(p => stPasso(p) === "concluido").length, ps.length]; });
+  const chamadas = (tr.chamadas || []).slice().sort((a, b) => (a.fecha || "") < (b.fecha || "") ? -1 : 1);
+  const passo = p => {
+    const st = stPasso(p), t = p.tarefaId && S.tarefas.find(x => x.id === p.tarefaId), lk = linkSeguro(p.link);
+    const late = st !== "concluido" && p.prazo && p.prazo < h;
+    const nDoc = p.docs.filter(d => d.ok).length;
+    return `<details class="passo ${st}" data-pid="${p.id}" ${S.trAbertos.has(p.id) ? "open" : ""}>
+      <summary><span class="pill ${ST_PILL[st]}">${ST_TRILHA.find(s => s[0] === st)[1]}</span><span class="tt">${esc(p.titulo)}</span>
+        <span class="meta"><span class="tag">${esc(p.prog)}</span><b class="resp">${esc(p.resp)}</b><span class="due ${late ? "late" : ""}">${dBR(p.prazo)}</span>${p.docs.length ? `<span class="hint">${nDoc}/${p.docs.length} doc.</span>` : ""}</span></summary>
+      <div class="corpo">
+        ${p.explica ? `<p style="margin:0">${esc(p.explica)}</p>` : ""}
+        ${p.orgao ? `<p style="margin:0"><b>Onde ir:</b> ${esc(p.orgao)}</p>` : ""}
+        ${lk ? `<p style="margin:0"><a href="${esc(lk)}" target="_blank" rel="noopener noreferrer">Página oficial ↗</a></p>` : ""}
+        ${p.confirmar ? `<p class="note" style="margin:0">Regra a confirmar na visita à Emater: pode variar no município.</p>` : ""}
+        ${p.docs.length ? `<div><b>Documentos</b><ul class="gate">${p.docs.map((d, di) => `<li><label><input type="checkbox" data-doc="${p.id}:${di}" ${d.ok ? "checked" : ""}> ${esc(d.t)} <span class="hint">${d.ok ? "tenho" : "falta"}</span></label></li>`).join("")}</ul></div>` : ""}
+        <div class="row">
+          <label class="f" style="grid-template-columns:auto auto;align-items:center"><span>Status</span><select data-st="${p.id}" style="width:auto">${ST_TRILHA.map(([k, n]) => `<option value="${k}" ${(p.status || "nao") === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+          ${t ? `<span class="hint">No Quadro: ${esc((COLUNAS.find(c => c[0] === t.status) || [, "A fazer"])[1])}${t.status === "feito" ? " · passo concluído pela tarefa" : ""}</span>` : `<button class="btn ghost sm" type="button" data-tarefa="${p.id}">Virar tarefa no Quadro</button>`}
+          <span class="spacer"></span><button class="btn ghost sm" type="button" data-editp="${p.id}">Editar</button>
+        </div>
+      </div></details>`;
+  };
+  return `<div class="panel" style="margin-top:14px" id="trilha">
+    <div class="row">${cab}<span class="spacer"></span><button class="btn ghost" type="button" id="trNovo">Novo passo</button></div>
+    <p class="hint" style="margin:6px 0 14px;max-width:72ch">CAF, PRONAF, merenda escolar (PNAE), inspeção dos ovos e Agro é Social, ligados às fases do plano. Clique num passo para ver onde ir, os documentos e o link oficial. Titular: Marina.</p>
+    <div class="grid g2">
+      <div class="hcard ${md.pct >= 50 ? "" : "warn"}"><div class="k">Medidor do CAF · renda da roça</div>
+        <div class="v">${md.rural || md.fora ? `${num(md.pct)}%` : "—"}</div>
+        <div class="bar meta" aria-hidden="true"><i class="${md.pct >= 50 ? "" : "warn"}" style="width:${pctC}%"></i></div>
+        <div class="hint">Meta: 50% (a renda da roça precisa ser igual ou maior que a de fora). Últimos 12 meses, ${rotuloMes(md.ini)} a ${rotuloMes(md.fim)}.<br>Roça (entradas do Caixa, sem aportes): <b>${brl(md.rural)}</b> · Fora (Marco + Marina): <b>${brl(md.fora)}</b></div>
+        <div class="hint">A renda de fora soma os dois por segurança; confirmar na Emater quem entra na unidade familiar.</div></div>
+      <div class="hcard"><div class="k">Andamento por programa</div>
+        ${prog.map(([pg, ok, n]) => `<div class="catrow"><span>${esc(pg)}</span><div class="bar"><i style="width:${n ? ok / n * 100 : 0}%"></i></div><span class="r">${ok}/${n}</span></div>`).join("")}
+        <label class="f" style="margin-top:6px"><span>CAF emitido em</span><input type="date" id="trCaf" value="${esc(tr.cafEmitido || "")}"></label>
+        <div class="hint">${tr.cafEmitido ? `Vence em ${dBR(vencCAF(tr.cafEmitido))}. O Painel avisa 60 dias antes.` : "Preencha quando o CAF sair: o Painel avisa 60 dias antes de vencer."}</div></div>
+    </div>
+    <div class="filters" style="margin-top:14px">
+      <select id="trProg" aria-label="Filtrar por programa"><option value="">Todos os programas</option>${PROGS.map(p => `<option ${F.prog === p ? "selected" : ""}>${p}</option>`).join("")}</select>
+      <select id="trFase" aria-label="Filtrar por fase"><option value="">Todas as fases</option>${S.plano.fases.map(f => `<option value="${f.id}" ${F.fase === f.id ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select>
+    </div>
+    ${S.plano.fases.map(f => { const ps = lista.filter(p => p.fase === f.id).sort((a, b) => (a.prazo || "9") < (b.prazo || "9") ? -1 : 1); return ps.length ? `<h3 style="margin:14px 0 8px">${esc(f.nome)} <span class="hint">· ${esc(f.datas)}${f.id === S.plano.faseAtual ? " · fase atual" : ""}</span></h3><div class="passos">${ps.map(passo).join("")}</div>` : ""; }).join("") || `<div class="empty">Nenhum passo com esses filtros.</div>`}
+    <h3 style="margin:18px 0 6px">Chamadas do PNAE</h3>
+    <p class="hint" style="margin:0 0 8px">Quando uma prefeitura publicar a chamada pública, cadastre aqui: o Painel avisa enquanto ela estiver aberta.</p>
+    ${chamadas.length ? `<div class="tbl-wrap"><table><thead><tr><th>Prefeitura</th><th>Abre</th><th>Fecha</th><th></th></tr></thead><tbody>${chamadas.map(c => `<tr class="${c.fecha && c.fecha < h ? "" : "hl"}"><td>${esc(c.prefeitura)}</td><td>${dBR(c.abre)}</td><td>${dBR(c.fecha)}</td><td><button class="x" type="button" data-delch="${esc(c.id)}" aria-label="Excluir chamada">×</button></td></tr>`).join("")}</tbody></table></div>` : ""}
+    <form class="row" id="trCh" style="margin-top:8px;align-items:flex-end">
+      <label class="f" style="flex:2 1 200px"><span>Prefeitura</span><input type="text" id="chPref" required placeholder="Ex.: Cidade Ocidental"></label>
+      <label class="f" style="flex:1 1 140px"><span>Abre</span><input type="date" id="chAbre"></label>
+      <label class="f" style="flex:1 1 140px"><span>Fecha</span><input type="date" id="chFecha" required></label>
+      <button class="btn ghost" type="submit">Adicionar chamada</button>
+    </form>
+  </div>`;
+}
+async function salvarTrilha(novo, msg) {
+  S.trilha = novo; render();
+  try { await DB.set("config", "trilha", novo); if (msg) toast(msg); } catch (e) { toast("Não foi possível salvar a trilha."); }
+}
+const mudaPasso = (pid, fn) => ({ ...S.trilha, passos: S.trilha.passos.map(p => p.id === pid ? fn(p) : p) });
+function bindTrilha() {
+  const seed = $("#trSeed");
+  if (seed) { seed.addEventListener("click", () => salvarTrilha({ passos: TRILHA_PADRAO.map(p => ({ ...p, docs: p.docs.map(d => ({ ...d })) })), cafEmitido: "", chamadas: [] }, "Trilha carregada.")); return; }
+  if (!$("#trilha")) return;
+  $("#trNovo").addEventListener("click", () => abrirPasso(null));
+  $("#trProg").addEventListener("change", e => { S.trFiltro.prog = e.target.value; render(); });
+  $("#trFase").addEventListener("change", e => { S.trFiltro.fase = e.target.value; render(); });
+  document.querySelectorAll("details.passo").forEach(d => d.addEventListener("toggle", () => { d.open ? S.trAbertos.add(d.dataset.pid) : S.trAbertos.delete(d.dataset.pid); }));
+  document.querySelectorAll("[data-doc]").forEach(cb => cb.addEventListener("change", () => {
+    const [pid, di] = cb.dataset.doc.split(":");
+    salvarTrilha(mudaPasso(pid, p => ({ ...p, docs: p.docs.map((d, i) => i === Number(di) ? { ...d, ok: cb.checked } : d) })));
+  }));
+  document.querySelectorAll("[data-st]").forEach(s => s.addEventListener("change", () => salvarTrilha(mudaPasso(s.dataset.st, p => ({ ...p, status: s.value })), "Status salvo.")));
+  document.querySelectorAll("[data-editp]").forEach(b => b.addEventListener("click", () => abrirPasso(b.dataset.editp)));
+  document.querySelectorAll("[data-tarefa]").forEach(b => b.addEventListener("click", () => virarTarefa(b.dataset.tarefa)));
+  $("#trCaf").addEventListener("change", e => salvarTrilha({ ...S.trilha, cafEmitido: e.target.value || "" }, "Data do CAF salva."));
+  $("#trCh").addEventListener("submit", e => {
+    e.preventDefault();
+    const c = { id: Math.random().toString(36).slice(2, 10), prefeitura: $("#chPref").value.trim(), abre: $("#chAbre").value || "", fecha: $("#chFecha").value || "" };
+    if (!c.prefeitura || !c.fecha) return;
+    salvarTrilha({ ...S.trilha, chamadas: [...(S.trilha.chamadas || []), c] }, "Chamada adicionada.");
+  });
+  document.querySelectorAll("[data-delch]").forEach(b => b.addEventListener("click", async () => {
+    if (await confirmar("Excluir esta chamada do PNAE?")) salvarTrilha({ ...S.trilha, chamadas: (S.trilha.chamadas || []).filter(c => c.id !== b.dataset.delch) }, "Chamada excluída.");
+  }));
+}
+async function virarTarefa(pid) {
+  const p = S.trilha.passos.find(x => x.id === pid); if (!p) return;
+  if (p.tarefaId && S.tarefas.some(t => t.id === p.tarefaId)) return toast("Este passo já tem tarefa no Quadro.");
+  const desc = [p.explica, p.orgao ? `Onde ir: ${p.orgao}` : "", p.docs.length ? `Documentos: ${p.docs.map(d => d.t).join("; ")}` : "", linkSeguro(p.link), "(Criada pela Trilha de acesso, aba Plano.)"].filter(Boolean).join("\n");
+  try {
+    const nova = { titulo: p.titulo, descricao: desc, responsavel: PESSOAS.includes(p.resp) ? p.resp : "Casal", area: PROG_AREA[p.prog] || "Regularização", prazo: p.prazo || "", status: "afazer", fase: p.fase, trilhaId: p.id, criadoEm: hoje() };
+    const id = await DB.add("tarefas", nova);
+    if (!S.tarefas.some(t => t.id === id)) S.tarefas = [...S.tarefas, { id, ...nova }];
+    await salvarTrilha(mudaPasso(pid, x => ({ ...x, tarefaId: id })), "Tarefa criada no Quadro.");
+  } catch (e) { toast("Não foi possível criar a tarefa."); }
+}
+function abrirPasso(pid) {
+  const p = pid ? S.trilha.passos.find(x => x.id === pid) : { titulo: "", prog: PROGS[0], fase: S.plano.faseAtual, resp: "Marina", prazo: "", status: "nao", orgao: "", explica: "", link: "", docs: [], confirmar: false, tarefaId: "" };
+  if (!p) return;
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<form method="dialog" id="fP">
+    <h2>${pid ? "Editar passo" : "Novo passo"}</h2>
+    <label class="f"><span>Título</span><input type="text" id="pTit" required value="${esc(p.titulo)}"></label>
+    <div class="form-grid">
+      <label class="f"><span>Programa</span><select id="pProg">${PROGS.map(x => `<option ${p.prog === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+      <label class="f"><span>Fase</span><select id="pFase">${S.plano.fases.map(f => `<option value="${f.id}" ${p.fase === f.id ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select></label>
+      <label class="f"><span>Responsável</span><select id="pResp">${PESSOAS.map(x => `<option ${p.resp === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+      <label class="f"><span>Prazo</span><input type="date" id="pPrazo" value="${esc(p.prazo)}"></label>
+      <label class="f"><span>Status</span><select id="pSt">${ST_TRILHA.map(([k, n]) => `<option value="${k}" ${(p.status || "nao") === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+    </div>
+    <label class="f"><span>Onde ir</span><input type="text" id="pOrg" value="${esc(p.orgao)}"></label>
+    <label class="f"><span>Explicação</span><textarea id="pExp">${esc(p.explica)}</textarea></label>
+    <label class="f"><span>Link oficial (https://…)</span><input type="text" id="pLink" value="${esc(p.link)}" inputmode="url"></label>
+    <label class="f"><span>Documentos (um por linha)</span><textarea id="pDocs">${esc(p.docs.map(d => d.t).join("\n"))}</textarea></label>
+    <label class="row" style="gap:8px;font-size:.9rem"><input type="checkbox" id="pConf" ${p.confirmar ? "checked" : ""}> Regra a confirmar na Emater</label>
+    <div class="row">${pid ? `<button type="button" class="btn danger" id="pDel">Excluir</button>` : ""}<span class="spacer"></span><button type="button" class="btn ghost" id="pCancel">Cancelar</button><button class="btn" type="submit">Salvar</button></div>
+    <div class="row" id="pConfirm" hidden><span class="neg">Excluir este passo da trilha?</span><span class="spacer"></span><button type="button" class="btn ghost" id="pNo">Não</button><button type="button" class="btn danger" id="pYes">Sim, excluir</button></div>
+  </form>`;
+  dlg.showModal();
+  $("#pCancel").addEventListener("click", () => dlg.close());
+  if (pid) {
+    $("#pDel").addEventListener("click", () => { $("#pConfirm").hidden = false; });
+    $("#pNo").addEventListener("click", () => { $("#pConfirm").hidden = true; });
+    $("#pYes").addEventListener("click", () => { dlg.close(); salvarTrilha({ ...S.trilha, passos: S.trilha.passos.filter(x => x.id !== pid) }, "Passo excluído."); });
+  }
+  $("#fP").addEventListener("submit", e => {
+    e.preventDefault();
+    const antes = new Map(p.docs.map(d => [d.t, d.ok]));
+    const link = $("#pLink").value.trim();
+    if (link && !linkSeguro(link)) return toast("O link precisa começar com https://");
+    const v = { titulo: $("#pTit").value.trim(), prog: $("#pProg").value, fase: $("#pFase").value, resp: $("#pResp").value, prazo: $("#pPrazo").value || "", status: $("#pSt").value, orgao: $("#pOrg").value.trim(), explica: $("#pExp").value.trim(), link,
+      docs: $("#pDocs").value.split("\n").map(s => s.trim()).filter(Boolean).map(t => ({ t, ok: antes.get(t) || false })), confirmar: $("#pConf").checked };
+    if (!v.titulo) return;
+    dlg.close();
+    if (pid) salvarTrilha(mudaPasso(pid, x => ({ ...x, ...v })), "Passo salvo.");
+    else { const id = "u" + Math.random().toString(36).slice(2, 9); S.trAbertos.add(id); salvarTrilha({ ...S.trilha, passos: [...S.trilha.passos, { id, ...v, tarefaId: "" }] }, "Passo criado."); }
+  });
 }
 
 /* ===================== quadro ===================== */
@@ -1357,7 +1598,7 @@ function viewBackup() {
 }
 function bindBackup() { const b = $("#bkp"); if (b) b.addEventListener("click", baixarBackup); }
 async function baixarBackup() {
-  const dados = { geradoEm: new Date().toISOString(), versao: VERSAO, tarefas: S.tarefas, caixa: S.caixa, plano: S.plano, financas: { config: S.finCfg, fixas: S.finFixas, planejados: S.finPlan, lancamentos: S.finLanc, saldos: S.finSaldos } };
+  const dados = { geradoEm: new Date().toISOString(), versao: VERSAO, tarefas: S.tarefas, caixa: S.caixa, plano: S.plano, trilha: S.trilha, financas: { config: S.finCfg, fixas: S.finFixas, planejados: S.finPlan, lancamentos: S.finLanc, saldos: S.finSaldos } };
   const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `backup-projeto-rural-${hoje()}.json`;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
@@ -1379,6 +1620,8 @@ function iniciarDados() {
     const sis = l.find(x => x.id === "sistema"); S.sis = sis || {};
     const fc = l.find(x => x.id === "financas");
     S.finCfg = fc ? { ...FIN_PADRAO, ...fc } : { ...FIN_PADRAO };
+    const tr = l.find(x => x.id === "trilha");
+    if (tr) { const { id, ...resto } = tr; S.trilha = resto; } else S.trilha = null;
     const d = l.find(x => x.id === "plano");
     const novo = d ? { ...PLANO_PADRAO, ...d, premissas: { ...PLANO_PADRAO.premissas, ...(d.premissas || {}) } } : PLANO_PADRAO;
     delete novo.id;
