@@ -192,7 +192,7 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "1057930729110",
   appId: "1:1057930729110:web:dca69c4c0ebd2230d4d4b7"
 };
-const VERSAO = "v6-2026-11-25";
+const VERSAO = "v7-2026-12-02";
 
 /* ===================== utilidades ===================== */
 const DEMO = !FIREBASE_CONFIG.apiKey || FIREBASE_CONFIG.apiKey === "COLE_AQUI" || typeof firebase === "undefined";
@@ -348,6 +348,25 @@ function render() {
   ({ painel: bindPainel, plano: bindPlano, quadro: bindQuadro, caixa: bindCaixa, financas: bindFinancas }[S.tab] || (() => {}))();
 }
 
+// Atualização vinda do banco (o outro usuário lançou algo, ou o próprio lançamento voltou do servidor):
+// se alguém está no meio de um formulário ou de uma resposta do assistente, espera terminar para redesenhar.
+let renderPendente = false;
+function telaOcupada() {
+  const app = $("#app"); if (!app) return false;
+  if ($("#aOut")?.childElementCount) return true;
+  return [...app.querySelectorAll("input, textarea, select")].some(el => {
+    if (el.type === "checkbox" || el.type === "radio" || el.closest("form")?.dataset.enviado) return false;
+    if (el.tagName === "SELECT") { const di = [...el.options].findIndex(o => o.defaultSelected); return el.selectedIndex !== (di < 0 ? 0 : di); }
+    return el.value !== el.defaultValue;
+  });
+}
+function renderDados() { if (telaOcupada()) { renderPendente = true; return; } renderPendente = false; render(); }
+const tentarRender = () => setTimeout(() => { if (renderPendente && !telaOcupada()) { renderPendente = false; render(); } }, 0);
+["input", "change", "click", "focusout"].forEach(ev => $("#app").addEventListener(ev, tentarRender));
+// Formulário enviado: o que estava digitado já foi salvo, então a próxima atualização pode redesenhar.
+$("#app").addEventListener("submit", e => { if (e.target.id !== "fA") e.target.dataset.enviado = "1"; tentarRender(); });
+setInterval(tentarRender, 1500);
+
 /* ===================== login ===================== */
 function viewLogin() {
   return `<form class="login panel" id="fLogin">
@@ -382,7 +401,7 @@ function viewPainel() {
   const t = S.tarefas, h = hoje();
   const abertas = t.filter(x => x.status !== "feito");
   const atrasadas = abertas.filter(x => x.prazo && x.prazo < h);
-  const semana = abertas.filter(x => x.prazo && x.prazo >= h && x.prazo <= new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10));
+  const semana = abertas.filter(x => x.prazo && x.prazo >= h && x.prazo <= hoje(7));
   const aguardando = t.filter(x => x.status === "aguardando");
   const mes = h.slice(0, 7);
   const doMes = S.caixa.filter(c => (c.data || "").startsWith(mes));
@@ -876,7 +895,7 @@ function viewCaixa() {
     ${doMes.length ? `<div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Atividade</th><th>Valor</th><th></th></tr></thead><tbody>
       ${doMes.map(c => `<tr><td>${esc(c.data.split("-").reverse().join("/"))}</td><td style="text-align:left">${esc(c.descricao || "—")}</td><td style="text-align:left">${esc(c.categoria)}</td><td style="text-align:left">${esc(c.atividade)}</td><td class="${c.tipo === "entrada" ? "ent" : "sai"}">${c.tipo === "entrada" ? "+" : "−"} ${brl2(c.valor)}</td><td><button class="x" data-del="${c.id}" aria-label="Excluir lançamento">×</button></td></tr>`).join("")}
     </tbody></table></div>` : `<div class="empty">Nenhum lançamento em ${rotuloMes(mes)}.</div>`}
-    <div class="row" id="cConfirm" hidden style="margin-top:10px"><span class="neg">Excluir este lançamento?</span><span class="spacer"></span><button class="btn ghost" id="cNo">Não</button><button class="btn danger" id="cYes">Sim, excluir</button></div>
+    <div class="row" id="cConfirm" hidden style="margin-top:10px"><span class="neg" id="cConfirmTxt">Excluir este lançamento?</span><span class="spacer"></span><button class="btn ghost" id="cNo">Não</button><button class="btn danger" id="cYes">Sim, excluir</button></div>
   </div>`;
 }
 function bindCaixa() {
@@ -890,10 +909,19 @@ function bindCaixa() {
     try { await DB.add("caixa", v); toast("Lançamento registrado."); } catch (err) { toast("Não foi possível lançar."); }
   });
   let alvo = null;
-  document.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => { alvo = b.dataset.del; $("#cConfirm").hidden = false; }));
+  document.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => {
+    alvo = b.dataset.del;
+    const ligado = S.finLanc.find(l => l.caixaId === alvo);
+    $("#cConfirmTxt").textContent = ligado ? `Este aporte foi lançado em Finanças (${ligado.pessoa}). Excluir apaga dos dois lugares.` : "Excluir este lançamento?";
+    $("#cConfirm").hidden = false;
+  }));
   const no = $("#cNo"), yes = $("#cYes");
   if (no) no.addEventListener("click", () => { alvo = null; $("#cConfirm").hidden = true; });
-  if (yes) yes.addEventListener("click", async () => { if (!alvo) return; try { await DB.remove("caixa", alvo); toast("Lançamento excluído."); } catch (e) { toast("Não foi possível excluir."); } });
+  if (yes) yes.addEventListener("click", async () => {
+    if (!alvo) return;
+    const ligado = S.finLanc.find(l => l.caixaId === alvo);
+    try { if (ligado) await removeLanc(ligado.id); else await DB.remove("caixa", alvo); toast("Lançamento excluído."); } catch (e) { toast("Não foi possível excluir."); }
+  });
 }
 
 /* ===================== finanças pessoais ===================== */
@@ -906,7 +934,10 @@ const FORMAS = ["Pix / débito", "Dinheiro", "Boleto", "Cartão da mãe", "Cart�
 const TIPOS_SALDO = ["Poupança", "Conta corrente", "Investimento", "Reserva de emergência", "Dívida"];
 const FIN_PADRAO = { orcamentos: { Marco: {}, Marina: {} }, metaReservaMeses: 3 };
 
-const ativaNoMes = (f, m) => f.ativa !== false && (!f.inicio || f.inicio <= m) && (!f.fim || f.fim >= m);
+// Conta desativada com "fim" preenchido continua valendo nos meses até o fim (o histórico não some).
+const ativaNoMes = (f, m) => (f.ativa !== false || !!f.fim) && (!f.inicio || f.inicio <= m) && (!f.fim || f.fim >= m);
+// Último mês em que a conta deve continuar aparecendo ao ser encerrada: o mês passado, ou o do último pagamento.
+const fimAoEncerrar = id => [somaMes(mesHoje(), -1), ...S.finLanc.filter(l => l.fixaId === id).map(l => l.mes)].sort().pop();
 const pagFixa = (f, m) => S.finLanc.find(l => l.fixaId === f.id && l.mes === m);
 const soma = arr => arr.reduce((a, x) => a + (Number(x) || 0), 0);
 const finCfg = () => S.finCfg || FIN_PADRAO;
@@ -932,7 +963,9 @@ function itensMes(p, m) {
 
 function resumoPessoa(p, m) {
   const itens = itensMes(p, m);
-  const vari = S.finLanc.filter(l => l.pessoa === p && l.mes === m && ehVariavel(l));
+  // Dia a dia = tudo o que não ficou ligado a uma conta do mês. Pagamento de conta já excluída ou encerrada continua contando aqui.
+  const usados = new Set(itens.filter(i => i.lanc).map(i => i.lanc.id));
+  const vari = S.finLanc.filter(l => l.pessoa === p && l.mes === m && !usados.has(l.id));
   const val = it => Number(it.lanc ? it.lanc.valor : it.valor) || 0;
   const desps = itens.filter(i => i.tipo === "despesa"), recs = itens.filter(i => i.tipo === "receita");
   const recI = soma(recs.map(val)), despI = soma(desps.map(val));
@@ -1141,7 +1174,7 @@ function abrirFixa(id, pessoa) {
       <label class="f"><span>Começa em</span><input type="month" id="xIni" value="${esc(f.inicio || "")}"></label>
       <label class="f"><span>Termina em (opcional)</span><input type="month" id="xFim" value="${esc(f.fim || "")}"></label>
     </div>
-    <label class="row" style="gap:8px"><input type="checkbox" id="xAtiva" ${f.ativa !== false ? "checked" : ""}> Conta ativa</label>
+    <label class="row" style="gap:8px"><input type="checkbox" id="xAtiva" ${f.ativa !== false ? "checked" : ""}> Conta ativa <span class="hint">(desmarcar encerra a conta; os meses passados continuam)</span></label>
     <fieldset style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:8px"><legend class="hint" style="padding:0 6px">Reajuste de valor</legend>
       <div id="rjList"></div>
       <div class="form-grid"><label class="f"><span>Novo valor (R$)</span><input type="number" id="xRjVal" step="0.01" min="0"></label><label class="f"><span>A partir de</span><input type="month" id="xRjMes"></label></div>
@@ -1155,13 +1188,22 @@ function abrirFixa(id, pessoa) {
   drawRj();
   $("#xTipo").addEventListener("change", () => { $("#xCat").innerHTML = cats($("#xTipo").value); });
   $("#xCancel").addEventListener("click", () => dlg.close());
-  if (id) $("#xDel").addEventListener("click", async () => { dlg.close(); if (await confirmar(`Excluir a conta fixa "${f.descricao}"? Os pagamentos já marcados continuam no histórico.`)) { try { await DB.remove("fin_fixas", id); toast("Conta excluída."); } catch (e) { toast("Não foi possível excluir."); } } });
+  if (id) $("#xDel").addEventListener("click", async () => {
+    dlg.close();
+    const temPag = S.finLanc.some(l => l.fixaId === id);
+    if (temPag) {
+      const fim = fimAoEncerrar(id);
+      if (await confirmar(`A conta "${f.descricao}" já tem pagamentos. Ela será encerrada: some a partir de ${rotuloMes(somaMes(fim, 1))} e o histórico até ${rotuloMes(fim)} continua.`, "Sim, encerrar")) { try { await DB.update("fin_fixas", id, { ativa: false, fim, atualizadoEm: hoje() }); toast("Conta encerrada."); } catch (e) { toast("Não foi possível encerrar."); } }
+    } else if (await confirmar(`Excluir a conta fixa "${f.descricao}"?`)) { try { await DB.remove("fin_fixas", id); toast("Conta excluída."); } catch (e) { toast("Não foi possível excluir."); } }
+  });
   $("#fF").addEventListener("submit", async e => {
     e.preventDefault();
     const rjVal = Number($("#xRjVal").value), rjMes = $("#xRjMes").value;
     if (rjVal > 0 && rjMes) { rjs = rjs.filter(r => r.desde !== rjMes); rjs.push({ desde: rjMes, valor: rjVal }); }
     const v = { pessoa: $("#xPes").value, tipo: $("#xTipo").value, descricao: $("#xDesc").value.trim(), categoria: $("#xCat").value, valor: Number($("#xVal").value) || 0, dia: Number($("#xDia").value) || null, forma: $("#xForma").value, inicio: $("#xIni").value || S.finMes, fim: $("#xFim").value || "", ativa: $("#xAtiva").checked, reajustes: rjs, atualizadoEm: hoje() };
     if (!v.descricao) return;
+    // Desativar = encerrar: guarda o último mês válido para o histórico não sumir.
+    if (!v.ativa && !v.fim) v.fim = id ? fimAoEncerrar(id) : somaMes(v.inicio, -1);
     dlg.close();
     try { if (id) await DB.update("fin_fixas", id, v); else await DB.add("fin_fixas", { ...v, criadoEm: hoje() }); toast("Conta salva."); } catch (err) { toast("Não foi possível salvar."); }
   });
@@ -1450,12 +1492,27 @@ function acharFixa(n, mes, tipo) {
 }
 // Mês citado no texto: "dezembro", "em janeiro", "mês que vem", "próximo mês".
 const NOMES_MES = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
-function mesCitado(n) {
+// "Marco" (a pessoa) e "março" (o mês) viram a mesma palavra sem acento. Só é o mês quando foi escrito "março",
+// ou com preposição antes: "em marco", "de marco", "ate marco", "para marco", "mes de marco".
+const RE_MES_MARCO = /(^|\s)(em|de|ate|para|pra|mes de)\s+marco(?=\s|\?|$)/g;
+const ehMesMarco = (n, raw) => /março/i.test(raw || "") || new RegExp(RE_MES_MARCO.source).test(n);
+const semMesMarco = n => n.replace(RE_MES_MARCO, " ");
+// Mês citado no texto. Sem ano, vale a ocorrência mais próxima de hoje (até 6 meses para trás ou para a frente).
+function mesCitado(n, raw = "") {
   if (/mes que vem|proximo mes/.test(n)) return somaMes(mesHoje(), 1);
   if (/mes passado/.test(n)) return somaMes(mesHoje(), -1);
-  const i = NOMES_MES.findIndex(w => temPalavra(n, w)); if (i < 0) return null;
-  const [y, mm] = mesHoje().split("-").map(Number);
-  return `${i + 1 < mm ? y + 1 : y}-${String(i + 1).padStart(2, "0")}`;
+  const i = NOMES_MES.findIndex((w, k) => k === 2 ? ehMesMarco(n, raw) : temPalavra(n, w)); if (i < 0) return null;
+  const [y, mm] = mesHoje().split("-").map(Number), dif = i + 1 - mm;
+  return `${dif > 6 ? y - 1 : dif < -5 ? y + 1 : y}-${String(i + 1).padStart(2, "0")}`;
+}
+// Data "dd/mm" ou "dd/mm/aaaa". Sem ano, usa a data mais próxima de hoje. Devolve null se a data não existe.
+function dataCitada(d, m, a) {
+  d = Number(d); m = Number(m);
+  let y = a ? Number(String(a).replace("/", "")) : Number(hoje().slice(0, 4)); if (y < 100) y += 2000;
+  const ok = (yy) => { const t = new Date(Date.UTC(yy, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d; };
+  if (m < 1 || m > 12 || d < 1 || !ok(y)) return null;
+  if (!a) { const dias = (Date.UTC(y, m - 1, d) - Date.parse(hoje())) / 864e5; if (dias > 60 && ok(y - 1)) y -= 1; else if (dias < -300 && ok(y + 1)) y += 1; }
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 function interpretar(txt, opts = {}) {
   let n = norm(txt).trim();
@@ -1464,12 +1521,12 @@ function interpretar(txt, opts = {}) {
   let data = hoje();
   if (temPalavra(n, "ontem")) data = hoje(-1);
   const md = n.match(/(^|\s)(\d{1,2})\/(\d{1,2})(\/\d{2,4})?(\s|$)/);
-  if (md) { const y = hoje().slice(0, 4); data = `${y}-${md[3].padStart(2, "0")}-${md[2].padStart(2, "0")}`; n = n.replace(md[0], " "); }
+  if (md) { data = dataCitada(md[2], md[3], md[4]); if (!data) return { tipo: "erro", msg: `A data ${md[0].trim()} não existe. Use dia/mês, por exemplo 05/12.` }; n = n.replace(md[0], " "); }
   const mv = n.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/);
   let valor = 0;
   if (mv) { let vs = mv[1]; vs = vs.includes(",") ? vs.replace(/\./g, "").replace(",", ".") : (/^\d{1,3}(\.\d{3})+$/.test(vs) ? vs.replace(/\./g, "") : vs); valor = Number(vs); }
   const receita = /(^|\s)(recebi|ganhei|entrou|entrada|vendi|salario|pagamento recebido)(\s|$)/.test(n);
-  const mesTxt = mesCitado(n); if (mesTxt && !md && !temPalavra(n, "ontem")) data = mesTxt === mesHoje() ? hoje() : `${mesTxt}-01`;
+  const mesTxt = mesCitado(n, txt); if (mesTxt && !md && !temPalavra(n, "ontem")) data = mesTxt === mesHoje() ? hoje() : `${mesTxt}-01`;
   let fx = opts.semFixa ? null : acharFixa(n, data.slice(0, 7), receita ? "receita" : "despesa");
   // Sem mês citado e nada no mês atual: procura o próximo mês em que esse planejado aparece ainda não pago.
   if (!fx && !opts.semFixa && !mesTxt && !md) {
@@ -1487,14 +1544,16 @@ function interpretar(txt, opts = {}) {
   else if (/(^|\s)(dinheiro|especie)(\s|$)/.test(n)) forma = "Dinheiro";
   else if (/boleto/.test(n)) forma = "Boleto";
   else if (/cartao|credito/.test(n)) forma = "Cartão próprio";
-  const pessoa = temPalavra(n, "marina") ? "Marina" : temPalavra(n, "marco") ? "Marco" : pessoaPadrao();
+  const nP = semMesMarco(n);
+  const pessoa = temPalavra(nP, "marina") ? "Marina" : temPalavra(nP, "marco") && !/março/i.test(txt) ? "Marco" : pessoaPadrao();
   const categoria = receita ? (/salario/.test(n) ? "Salário / contrato" : "Renda extra") : (acharCat(n) || "Outros");
   return { tipo: "lanc", v: { pessoa, tipo: receita ? "receita" : "despesa", valor, categoria, data, mes: data.slice(0, 7), forma, descricao: String(txt).trim().slice(0, 80), criadoEm: hoje(), autor: S.user?.email || "demo", origem: "assistente" } };
 }
-function responder(n) {
-  const m = mesHoje(), mesRef = mesCitado(n) || m;
+function responder(n, raw = "") {
+  const m = mesHoje(), mesRef = mesCitado(n, raw) || m;
   const casal = /(^|\s)(nos|casal|a gente|casa|familia)(\s|\?|$)/.test(n);
-  const p = temPalavra(n, "marina") ? "Marina" : temPalavra(n, "marco") ? "Marco" : pessoaPadrao();
+  const nP = semMesMarco(n);
+  const p = temPalavra(nP, "marina") ? "Marina" : temPalavra(nP, "marco") && !/março/i.test(raw) ? "Marco" : pessoaPadrao();
   const quem = casal ? PESSOAS_FIN : [p], rot = casal ? "o casal" : p;
   const rs = quem.map(x => resumoPessoa(x, mesRef));
   const rm = rotuloMes(mesRef);
@@ -1540,7 +1599,7 @@ function bindAssist() {
     if (!r) return;
     if (r.tipo === "erro") return dizer(r.msg);
     if (r.tipo === "pergunta") {
-      const resp = responder(r.n);
+      const resp = responder(r.n, txt);
       return dizer(resp || "Ainda não sei responder isso. Tente: quanto gastei com mercado? · o que falta pagar? · quanto sobra este mês? · cartão da mãe? Para conselhos e análises, use o botão Copiar resumo para o Claude, em Finanças → Conciliação.", resp ? "" : "hint");
     }
     if (r.tipo === "ambigua") {
@@ -1610,12 +1669,12 @@ async function baixarBackup() {
 /* ===================== inicialização ===================== */
 function iniciarDados() {
   unsubs.forEach(u => u && u()); unsubs = [];
-  unsubs.push(DB.sub("tarefas", l => { S.tarefas = l; if (S.tab !== "plano") render(); }));
-  unsubs.push(DB.sub("caixa", l => { S.caixa = l; if (S.tab !== "plano") render(); }));
-  unsubs.push(DB.sub("fin_fixas", l => { S.finFixas = l; if (S.tab !== "plano") render(); }));
-  unsubs.push(DB.sub("fin_lanc", l => { S.finLanc = l; if (S.tab !== "plano") render(); }));
-  unsubs.push(DB.sub("fin_saldos", l => { S.finSaldos = l; if (S.tab !== "plano") render(); }));
-  unsubs.push(DB.sub("fin_plan", l => { S.finPlan = l; if (S.tab !== "plano") render(); }));
+  unsubs.push(DB.sub("tarefas", l => { S.tarefas = l; renderDados(); }));
+  unsubs.push(DB.sub("caixa", l => { S.caixa = l; renderDados(); }));
+  unsubs.push(DB.sub("fin_fixas", l => { S.finFixas = l; renderDados(); }));
+  unsubs.push(DB.sub("fin_lanc", l => { S.finLanc = l; renderDados(); }));
+  unsubs.push(DB.sub("fin_saldos", l => { S.finSaldos = l; renderDados(); }));
+  unsubs.push(DB.sub("fin_plan", l => { S.finPlan = l; renderDados(); }));
   unsubs.push(DB.sub("config", l => {
     const sis = l.find(x => x.id === "sistema"); S.sis = sis || {};
     const fc = l.find(x => x.id === "financas");
@@ -1627,7 +1686,7 @@ function iniciarDados() {
     delete novo.id;
     const primeira = !S.plano;
     S.plano = novo;
-    if (primeira || S.tab !== "plano") render();
+    if (primeira) render(); else renderDados();
   }));
 }
 function mostrarQuem() {
