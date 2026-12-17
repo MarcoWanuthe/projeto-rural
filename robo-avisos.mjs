@@ -202,7 +202,10 @@ async function principal() {
   const webpush = webpushMod.default || webpushMod;
   if (!process.env.FIREBASE_SA || !process.env.VAPID_PRIVATE) { console.error("Faltam os segredos FIREBASE_SA e/ou VAPID_PRIVATE no GitHub."); process.exit(1); }
   initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SA)) });
-  webpush.setVapidDetails("mailto:marcowanuthe.mw@gmail.com", VAPID_PUBLIC, process.env.VAPID_PRIVATE);
+  // Limpa espaços, quebras de linha, aspas e "=" que costumam vir junto ao colar o segredo.
+  const vapid = String(process.env.VAPID_PRIVATE).replace(/[\s"'=]/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(vapid)) { console.error(`O segredo VAPID_PRIVATE não parece a chave certa (tem ${vapid.length} caracteres; o certo são 43). Cole de novo o texto do VAPID_PRIVATE.txt.`); process.exit(1); }
+  webpush.setVapidDetails("mailto:marcowanuthe.mw@gmail.com", VAPID_PUBLIC, vapid);
   const enviar = async (s, payload) => {
     try { await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, JSON.stringify(payload), { TTL: 6 * 3600, urgency: "high" }); return "ok"; }
     catch (e) { if (e.statusCode === 404 || e.statusCode === 410) return "expirada"; console.error("falha no envio:", e.statusCode || "", e.body || e.message); return "erro"; }
