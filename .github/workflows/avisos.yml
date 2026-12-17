@@ -1,0 +1,44 @@
+name: Avisos no celular
+
+# Roda a cada 15 minutos (o GitHub pode atrasar alguns minutos) e também pelo botão "Run workflow".
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: avisos
+  cancel-in-progress: false
+
+jobs:
+  avisos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Instalar dependências do robô
+        run: npm install --no-save --no-audit --no-fund firebase-admin@12.7.0 web-push@3.6.7
+      - name: Mandar avisos
+        run: node robo-avisos.mjs
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
+      # O GitHub desliga agendamentos de repositórios sem atividade por 60 dias. Um commit vazio a cada 45 dias evita isso.
+      - name: Manter o agendamento vivo
+        run: |
+          ultimo=$(git log -1 --format=%ct)
+          agora=$(date +%s)
+          if [ $(( (agora - ultimo) / 86400 )) -ge 45 ]; then
+            git config user.name "robo-avisos"
+            git config user.email "robo-avisos@users.noreply.github.com"
+            git commit --allow-empty -m "Manter os avisos agendados ativos"
+            git push
+          fi
