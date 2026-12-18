@@ -220,7 +220,7 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "1057930729110",
   appId: "1:1057930729110:web:dca69c4c0ebd2230d4d4b7"
 };
-const VERSAO = "v8-2026-12-17";
+const VERSAO = "v8.1-2026-12-18";
 // Chave pública das notificações (a privada fica só no segredo do GitHub, usada pelo robô).
 const VAPID_PUBLIC = "BCQRe8FWbP0pXHbTg_UPFVwaYyH_ZTqO9Il9MgNAOxHCy4SwZQ-en7ARtXXsjGygQJ2lDgOVkbfqdzWHS3vPn1A";
 
@@ -1114,16 +1114,18 @@ async function addLanc(v) {
   return DB.add("fin_lanc", v);
 }
 async function pagarItem(it, m, valor, extra = {}) {
+  const semPlano = extra.semPlano; extra = { ...extra }; delete extra.semPlano;
   const h = hoje(), data = mesHoje() === m ? h : `${m}-${String(Math.min(28, it.dia || 1)).padStart(2, "0")}`;
   const v = { mes: m, pessoa: it.pessoa, tipo: it.tipo, categoria: it.categoria, descricao: it.descricao + (it.parcela ? ` (parcela ${it.parcela})` : ""), valor: Number(valor || it.valor) || 0, data, forma: it.forma || "Pix / débito", criadoEm: h, ...extra };
   v[it.kind === "fixa" ? "fixaId" : it.kind === "fatura" ? "faturaCartao" : "planId"] = it.id;
   await addLanc(v);
-  if (it.tipo === "receita") mostrarPlanoPagamento(it.pessoa, m, v.valor, it.descricao);
+  if (it.tipo === "receita" && !semPlano) mostrarPlanoPagamento(it.pessoa, m, v.valor, it.descricao);
 }
 async function removeLanc(id) {
   const l = S.finLanc.find(x => x.id === id); if (!l) return;
   if (l.caixaId) { try { await DB.remove("caixa", l.caixaId); } catch (e) {} }
-  if (l.comprovId) { try { await DB.remove("fin_comprov", l.comprovId); } catch (e) {} }
+  // O mesmo comprovante pode estar em mais de um lançamento (contracheque: salário + comissão).
+  if (l.comprovId && !S.finLanc.some(x => x.id !== id && x.comprovId === l.comprovId)) { try { await DB.remove("fin_comprov", l.comprovId); } catch (e) {} }
   await DB.remove("fin_lanc", id);
 }
 
@@ -1678,18 +1680,33 @@ function lerArquivo(file) { return new Promise((ok, erro) => { const r = new Fil
 function carregarImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
 // Reduz a imagem para guardar (como o WhatsApp faz): até 1280 px e menos de ~700 KB.
 function reduzir(img, max = 1280) {
-  const k = Math.min(1, max / Math.max(img.width, img.height)), cv = document.createElement("canvas");
-  cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
-  const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
+  const a = areaUtil(img); // sem as faixas pretas de print de tela
+  const k = Math.min(1, max / Math.max(a.w, a.h)), cv = document.createElement("canvas");
+  cv.width = Math.round(a.w * k); cv.height = Math.round(a.h * k);
+  const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, a.x, a.y, a.w, a.h, 0, 0, cv.width, cv.height);
   let q = 0.72, out = cv.toDataURL("image/jpeg", q);
   while (out.length > 700000 && q > 0.35) { q -= 0.1; out = cv.toDataURL("image/jpeg", q); }
   return out;
 }
 // Imagem para a leitura: tons de cinza e tamanho bom para o OCR.
+// Recorta faixas pretas/vazias em volta (print de tela) e amplia o documento para o leitor enxergar os números pequenos.
+function areaUtil(img) {
+  const W = 200, H = Math.max(1, Math.round(img.height * W / img.width)), c = document.createElement("canvas"); c.width = W; c.height = H;
+  const x = c.getContext("2d"); x.drawImage(img, 0, 0, W, H); const d = x.getImageData(0, 0, W, H).data;
+  const claro = (i) => (d[i] + d[i + 1] + d[i + 2]) / 3 > 90;
+  const linhaOk = y => { let n = 0; for (let k = 0; k < W; k++) if (claro((y * W + k) * 4)) n++; return n > W * 0.25; };
+  const colOk = (xx, y0, y1) => { let n = 0; for (let y = y0; y <= y1; y++) if (claro((y * W + xx) * 4)) n++; return n > (y1 - y0 + 1) * 0.25; };
+  let y0 = 0, y1 = H - 1; while (y0 < y1 && !linhaOk(y0)) y0++; while (y1 > y0 && !linhaOk(y1)) y1--;
+  let x0 = 0, x1 = W - 1; while (x0 < x1 && !colOk(x0, y0, y1)) x0++; while (x1 > x0 && !colOk(x1, y0, y1)) x1--;
+  const f = img.width / W, r = { x: Math.max(0, (x0 - 1) * f), y: Math.max(0, (y0 - 1) * f), w: 0, h: 0 };
+  r.w = Math.min(img.width - r.x, (x1 - x0 + 3) * f); r.h = Math.min(img.height - r.y, (y1 - y0 + 3) * f);
+  return r.w > img.width * 0.3 && r.h > img.height * 0.1 ? r : { x: 0, y: 0, w: img.width, h: img.height };
+}
 function paraOCR(img) {
-  const k = Math.min(2, 1800 / Math.max(img.width, img.height)), cv = document.createElement("canvas");
-  cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
-  const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height); cx.filter = "grayscale(1) contrast(1.35)"; cx.drawImage(img, 0, 0, cv.width, cv.height);
+  const a = areaUtil(img);
+  const k = Math.min(3, 2400 / Math.max(a.w, a.h), Math.sqrt(6e6 / (a.w * a.h))), cv = document.createElement("canvas");
+  cv.width = Math.round(a.w * k); cv.height = Math.round(a.h * k);
+  const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height); cx.imageSmoothingQuality = "high"; cx.filter = "grayscale(1) contrast(1.35)"; cx.drawImage(img, a.x, a.y, a.w, a.h, 0, 0, cv.width, cv.height);
   return cv;
 }
 async function pdfParaImagem(file, prog) {
@@ -1760,6 +1777,75 @@ function analisarComprovante(texto) {
   if (bancos) r.banco = bancos[0];
   return r;
 }
+// Contracheque / holerite: devolve null se o texto não parece um. Senão, líquido, salário, comissão, descontos, competência.
+const MES_EXT = { janeiro: 1, fevereiro: 2, marco: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
+function analisarContracheque(texto) {
+  const t = String(texto || "").replace(/\r/g, ""), n = norm(t);
+  const forte = /contra[\s-]?cheque|holerite|demonstrativo de pagamento|recibo de pagamento de salario|demonstrativo de salario|folha de pagamento|recibo de salario/.test(n);
+  const sinais = [/liquido/, /vencimentos|proventos/, /descontos/, /inss/, /fgts/, /salario base|salario/, /base calc|base de calculo|sal\. contr/].filter(re => re.test(n)).length;
+  if (!forte && sinais < 5) return null;
+  const linhas = t.split("\n").map(x => x.trim()).filter(Boolean), ln = linhas.map(norm);
+  const reV = /(\d{1,3}(?:[.\s]\d{3})*,\d{2}|\d+,\d{2})/g;
+  const valores = l => { const out = []; let mm; reV.lastIndex = 0; while ((mm = reV.exec(l))) { const v = numBR(mm[1].replace(/\s/g, ".")); if (v > 0 && v < 1000000) out.push(v); } return out; };
+  // Valor ligado a um rótulo: o último da mesma linha ou, se não houver, o primeiro das duas linhas seguintes.
+  const doRotulo = re => { for (let i = 0; i < ln.length; i++) { if (!re.test(ln[i])) continue; const vs = valores(ln[i]); if (vs.length) return vs[vs.length - 1]; for (const j of [i + 1, i + 2]) { const v2 = valores(ln[j] || ""); if (v2.length && !/[a-z]{4}/.test((ln[j] || "").replace(/r\$/g, ""))) return v2[v2.length - 1]; } } return 0; };
+  const r = { liquido: doRotulo(/liquido|valor a receber|total a receber/), bruto: 0, totalDesc: 0, comissao: 0, salario: 0, descontos: [], proventos: [], competencia: "", data: "", empresa: "", decimo: false };
+  // "Total Proventos  Total Descontos" na mesma linha e os dois valores embaixo: casa pela ordem das colunas.
+  const iPar = ln.findIndex(l => /total (de )?(vencimentos|proventos)/.test(l) && /total (de )?descontos/.test(l));
+  if (iPar >= 0) {
+    const vs = valores(ln[iPar]).length >= 2 ? valores(ln[iPar]) : valores(ln[iPar + 1] || "").length >= 2 ? valores(ln[iPar + 1]) : valores(ln[iPar + 2] || "");
+    if (vs.length >= 2) { const provAntes = ln[iPar].search(/total (de )?(vencimentos|proventos)/) < ln[iPar].search(/total (de )?descontos/); r.bruto = provAntes ? vs[0] : vs[1]; r.totalDesc = provAntes ? vs[1] : vs[0]; }
+  }
+  if (!r.bruto) r.bruto = doRotulo(/total (de )?(vencimentos|proventos)|total bruto/);
+  if (!r.totalDesc) r.totalDesc = doRotulo(/total (de )?descontos/);
+  if (r.bruto && r.totalDesc && r.bruto <= r.totalDesc) r.bruto = 0; // leitura trocada: melhor não usar
+  // Linhas de evento: descrição + valor (o último número da linha é o valor; o anterior costuma ser a referência).
+  const DESC = /inss|irrf|imposto de renda|i\.?r\.?r\.?f|vale[\s-]?transporte|\bv\.?t\b|adiantamento|falta|atraso|contrib|sindic|plano de saude|odonto|emprestimo|consignado|desconto|pensao|vale[\s-]?refeicao|vale[\s-]?alimentacao|coparticipa|seguro de vida|farmacia/;
+  const PROV = /salario|comiss|d\.?s\.?r|hora[s]? extra|adicional|gratifica|premi|bonus|ferias|13|abono|ajuda de custo|insalubr|periculos|noturno|quinquenio|anuenio/;
+  const ignorar = /liquido|total|base calc|base de calc|base inss|base fgts|base irrf|base i\.?r|fgts|faixa|sal\. contr|salario contribuicao|banco|agencia|conta|cpf|cnpj|admiss|cargo|funcao|competencia|referencia|depart|cbo|matricula|mes\/ano/;
+  ln.forEach((l, i) => {
+    if (ignorar.test(l)) return;
+    const vs = valores(l); if (!vs.length) return;
+    const nome = linhas[i].replace(reV, " ").replace(/^\s*\d{1,5}\s*[\]|)]?\s+/, "").replace(/^(pv|dv|da|p|d)\s*-\s*/i, "").replace(/(\s+[^\s\wº]{1,2}|\s+[A-Z0-9]\b)+\s*$/, "").replace(/\s{2,}/g, " ").replace(/[|_]+/g, " ").trim().slice(0, 40);
+    if (!/[a-z]{3}/i.test(nome)) return;
+    const v = vs[vs.length - 1];
+    if (vs.length === 1 && v <= 60 && Number.isInteger(v)) return; // só a referência (dias/horas) foi lida; o valor ficou ilegível
+    if (DESC.test(l)) r.descontos.push({ nome, valor: v });
+    else if (PROV.test(l)) { r.proventos.push({ nome, valor: v }); if (/comiss/.test(l)) r.comissao += v; else if (/^\s*\d*\s*salario/.test(l)) r.salario += v; }
+  });
+  r.comissao = Math.round(r.comissao * 100) / 100;
+  const c2 = v => Math.round(v * 100) / 100;
+  const somaDesc = c2(soma(r.descontos.map(x => x.valor))), somaProv = c2(soma(r.proventos.map(x => x.valor)));
+  if (!r.totalDesc && somaDesc) r.totalDesc = somaDesc;
+  // Rodapé "Salário Base | Base do INSS | ..." com os valores na linha de baixo: a base do INSS costuma ser o bruto.
+  const coluna = (reCab, reAlvo) => { const i = ln.findIndex(l => reCab.test(l) && reAlvo.test(l) && !valores(l).length); if (i < 0) return 0;
+    const cab = ln[i].split(/(?=salario base|base do inss|base inss|base do fgts|base fgts|fgts a recolher|fgts do mes|base do irrf|base irrf|base calc)/).filter(x => x.trim()); const vs = valores(ln[i + 1] || "");
+    const k = cab.findIndex(x => reAlvo.test(x)); return vs.length === cab.length && k >= 0 ? vs[k] : 0; };
+  const baseInss = coluna(/salario base|base do fgts|base do irrf/, /base do inss|base inss/);
+  if (!r.bruto && somaProv && somaProv > r.totalDesc) r.bruto = somaProv;
+  if (!r.bruto && baseInss > r.totalDesc) r.bruto = baseInss;
+  // Líquido: o lido vale se for plausível; senão, bruto menos descontos.
+  const calc = r.bruto && r.bruto > r.totalDesc ? c2(r.bruto - r.totalDesc) : 0;
+  if (r.liquido < 50 || (r.bruto && r.liquido > r.bruto + 0.01)) r.liquido = 0;
+  if (r.liquido && calc && Math.abs(calc - r.liquido) > 1 && baseInss && Math.abs(c2(baseInss - r.totalDesc) - r.liquido) > 1 && Math.abs(calc - c2(baseInss - r.totalDesc)) < 1) r.liquido = calc;
+  if (!r.liquido) r.liquido = calc;
+  if (r.comissao >= r.liquido) r.comissao = 0;
+  // Competência: "11/2026", "novembro/2026", "novembro de 2026".
+  let mc = n.match(/(?:competencia|referencia|mes\/ano|mes de referencia)[^\d]{0,15}(\d{1,2})\s*[\/.-]\s*(\d{4})/) || n.match(/(?<![\/\d.])(\d{1,2})\/(20\d{2})(?![\/\d])/);
+  if (mc && Number(mc[1]) === 13) { r.decimo = true; r.competencia = `${mc[2]}-12`; }
+  else if (mc && Number(mc[1]) >= 1 && Number(mc[1]) <= 12) r.competencia = `${mc[2]}-${String(mc[1]).padStart(2, "0")}`;
+  // Só proventos de 13º no recibo (ex.: "13º SALARIO/VARIAVEIS"): é o contracheque do 13º.
+  if (!r.decimo && r.proventos.length && r.proventos.every(x => /13|decimo/i.test(norm(x.nome)))) r.decimo = true;
+  if (!r.competencia) { mc = n.match(/(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s*(?:de|\/|-)?\s*(20\d{2})/); if (mc) r.competencia = `${mc[2]}-${String(MES_EXT[mc[1]]).padStart(2, "0")}`; }
+  const mdp = n.match(/(?:data (?:de |do )?(?:pagamento|pagto|pgto|credito)|pago em|credito em)[^\d]{0,10}(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/) || n.match(/data\s*(?:de\s*)?(?:pagto|pgto|pagamento|credito)[\s\S]{0,90}?(?<![\d\/])(\d{2})\/(\d{2})\/(\d{4})/);
+  if (mdp) r.data = dataCitada(mdp[1], mdp[2], mdp[3].length === 2 ? "20" + mdp[3] : mdp[3]) || "";
+  // Empresa: linha com "empresa/empregador" ou a primeira linha com letras antes do CNPJ.
+  const iEmp = ln.findIndex(l => /^(empresa|empregador|razao social)\b/.test(l));
+  if (iEmp >= 0) r.empresa = (linhas[iEmp].includes(":") ? linhas[iEmp].replace(/^[^:]*:\s*/, "") : linhas[iEmp + 1] || "").trim();
+  if (!r.empresa) { const iC = ln.findIndex(l => /cnpj/.test(l)); r.empresa = (linhas.slice(0, iC > 0 ? iC + 1 : 3).find(x => /[A-Za-z]{3}/.test(x) && !/contra|holerite|demonstrativo|recibo|folha|cnpj/i.test(norm(x))) || "").replace(/cnpj.*$/i, "").trim(); }
+  r.empresa = r.empresa.replace(/\s*-\s*\d+\s*$/, "").replace(/\b(ltda|eireli|s\/?a|me|epp)\b\.?/gi, "").replace(/\s{2,}/g, " ").trim().slice(0, 50);
+  return r;
+}
 // Tenta casar o comprovante com uma conta do mês ainda não paga (mesmo valor).
 function contaParecida(p, m, valor) {
   return itensMes(p, m).filter(i => i.tipo === "despesa" && !i.lanc && valor && Math.abs((Number(i.valor) || 0) - valor) < 0.01);
@@ -1790,8 +1876,9 @@ function abrirComprovante(file, opcoes = {}) {
     } catch (e) { texto = ""; if ($("#cpMsg")) $("#cpMsg").textContent = "Não consegui ler automaticamente. Preencha os campos abaixo."; }
     if (cancelado || !$("#cpForm")) return;
     prog(100);
-    const a = analisarComprovante(texto);
-    montarFormComprovante(p, a, texto, guardar, opcoes);
+    const cc = opcoes.lancId ? null : analisarContracheque(texto);
+    const comoGasto = () => montarFormComprovante(p, analisarComprovante(texto), texto, guardar, opcoes);
+    if (cc) montarFormContracheque(p, cc, texto, guardar, comoGasto); else comoGasto();
   })();
 }
 function montarFormComprovante(p, a, texto, imgData, opcoes) {
@@ -1840,6 +1927,64 @@ function montarFormComprovante(p, a, texto, imgData, opcoes) {
       await addLanc(v); $("#dlg").close(); toast("Lançado com comprovante.");
     } catch (err) { okB.disabled = false; toast("Não foi possível salvar."); }
   });
+}
+// Contracheque: lança o líquido como receita, separando salário e comissão. Descontos só para conferência.
+function montarFormContracheque(p, c, texto, imgData, comoGasto) {
+  const data = c.data || hoje(), m = data.slice(0, 7);
+  const com = c.comissao || 0, sal = Math.max(0, Math.round(((c.liquido || 0) - com) * 100) / 100);
+  const opcPessoa = sel => PESSOAS_FIN.map(x => `<option ${x === sel ? "selected" : ""}>${x}</option>`).join("");
+  const comp = c.competencia ? `${MESES[Number(c.competencia.slice(5)) - 1]}/${c.competencia.slice(0, 4)}` : "";
+  const rotSal = c.decimo ? "13º salário" : "Salário";
+  const ref = `${rotSal}${c.empresa ? " " + c.empresa : ""}${c.decimo ? " (" + (c.competencia || hoje()).slice(0, 4) + ")" : comp ? " (" + comp + ")" : ""}`.slice(0, 80);
+  $("#cpStatus").innerHTML = `<p class="hint" style="margin:0">💼 <b>Isto é um contracheque${c.decimo ? " de 13º salário" : ""}.</b> Vou lançar como <b>dinheiro entrando</b>, pelo valor líquido. ${c.liquido ? "Confira os números." : "<b>Não consegui ler o valor líquido: digite o que caiu na conta.</b>"}</p>`;
+  const f = $("#cpForm"); f.hidden = false;
+  f.innerHTML = `<div class="form-grid">
+      <label class="f"><span>De quem</span><select id="ccPes">${opcPessoa(p)}</select></label>
+      <label class="f"><span>Data que caiu na conta</span><input type="date" id="ccData" required value="${data}"></label>
+      <label class="f"><span>${rotSal} (R$)</span><input type="number" id="ccSal" step="0.01" min="0" inputmode="decimal" value="${sal || ""}"></label>
+      <label class="f"><span>Comissão (R$)</span><input type="number" id="ccCom" step="0.01" min="0" inputmode="decimal" value="${com || ""}"></label>
+    </div>
+    <p class="hint" id="ccTot" style="margin:4px 0 0"></p>
+    <label class="f"><span>Descrição</span><input type="text" id="ccDesc" value="${esc(ref)}"></label>
+    <div class="card" style="padding:10px 12px;margin-top:8px"><p class="hint" style="margin:0 0 4px"><b>Para conferir</b> (não vira gasto, já foi descontado antes de cair):</p>
+      <p class="hint" style="margin:0">Bruto: <b>${c.bruto ? brl2(c.bruto) : "não achei"}</b> · Descontos: <b>${c.totalDesc ? brl2(c.totalDesc) : "não achei"}</b> · Líquido: <b>${c.liquido ? brl2(c.liquido) : "não achei"}</b>${c.decimo ? " · <b>13º salário</b>" : comp ? ` · Competência: <b>${comp}</b>` : ""}</p>
+      ${c.descontos.length ? `<p class="hint" style="margin:4px 0 0">${c.descontos.slice(0, 8).map(d => `${esc(d.nome)} ${brl2(d.valor)}`).join(" · ")}</p>` : ""}
+    </div>
+    <div id="ccContas"></div>
+    <p style="margin:8px 0 0"><button type="button" class="btn ghost" id="ccNao">Não é contracheque, lançar como gasto</button></p>
+    ${texto ? `<details><summary class="hint" style="cursor:pointer">Texto que eu li</summary><pre style="white-space:pre-wrap;font-size:.75rem;max-height:160px;overflow:auto">${esc(texto.slice(0, 2500))}</pre></details>` : ""}`;
+  // Receitas esperadas no mês (salário/comissão ainda não recebidos) para marcar como recebidas em vez de duplicar.
+  const esperadas = () => { const pp = $("#ccPes").value, mm = ($("#ccData").value || data).slice(0, 7); return itensMes(pp, mm).filter(i => i.tipo === "receita" && !i.lanc); };
+  const achar = (lista, re) => lista.find(i => re.test(norm(i.categoria + " " + i.descricao)));
+  const desenharContas = () => {
+    const l = esperadas();
+    const opts = sel => `<option value="">Não, lançar como receita nova</option>${l.map(i => `<option value="${i.kind}:${i.id}" ${sel && sel.id === i.id ? "selected" : ""}>${esc(i.descricao)} (${brl2(i.valor)})</option>`).join("")}`;
+    $("#ccContas").innerHTML = l.length ? `<div class="form-grid" style="margin-top:8px">
+      <label class="f"><span>O ${rotSal.toLowerCase()} é esta entrada prevista?</span><select id="ccPrevSal">${opts(achar(l, c.decimo ? /13|decimo/ : /salario|contrato/))}</select></label>
+      <label class="f"><span>A comissão é esta entrada prevista?</span><select id="ccPrevCom">${opts(achar(l, /comiss/))}</select></label></div>` : "";
+  };
+  const total = () => { const s = Number($("#ccSal").value) || 0, k = Number($("#ccCom").value) || 0; $("#ccTot").innerHTML = `Total que entrou: <b>${brl2(s + k)}</b>${c.liquido && Math.abs(s + k - c.liquido) > 0.01 ? ` <span style="color:var(--warn,#b45309)">(o líquido do contracheque é ${brl2(c.liquido)})</span>` : ""}`; };
+  desenharContas(); total();
+  ["#ccSal", "#ccCom"].forEach(s => $(s).addEventListener("input", total));
+  ["#ccPes", "#ccData"].forEach(s => $(s).addEventListener("change", desenharContas));
+  const form = $("#fComp"), okB = $("#cpOk"); okB.disabled = false;
+  $("#ccNao").addEventListener("click", () => { form.onsubmit = null; comoGasto(); });
+  form.onsubmit = async e => {
+    e.preventDefault(); okB.disabled = true;
+    const pp = $("#ccPes").value, dt = $("#ccData").value, mm = (dt || "").slice(0, 7);
+    const vs = Number($("#ccSal").value) || 0, vc = Number($("#ccCom").value) || 0, desc = $("#ccDesc").value.trim().slice(0, 80) || "Salário";
+    if (!dt || !(vs + vc > 0)) { okB.disabled = false; return toast("Preencha a data e o valor."); }
+    try {
+      const comprovId = imgData ? await DB.add("fin_comprov", { pessoa: pp, img: imgData, criadoEm: hoje(), autor: S.user?.email || "demo" }) : "";
+      const extra = { data: dt, origem: "contracheque", semPlano: true, ...(comprovId ? { comprovId } : {}) };
+      const prev = id => { const v = $(id) ? $(id).value : ""; if (!v) return null; const [k, i] = v.split(":"); return itensMes(pp, mm).find(x => x.kind === k && x.id === i) || null; };
+      const base = { pessoa: pp, tipo: "receita", data: dt, mes: mm, forma: "Pix / débito", criadoEm: hoje(), autor: S.user?.email || "demo", origem: "contracheque", ...(comprovId ? { comprovId } : {}) };
+      if (vs > 0) { const it = prev("#ccPrevSal"); if (it) await pagarItem(it, mm, vs, extra); else await addLanc({ ...base, categoria: c.decimo ? "13º / férias" : "Salário / contrato", valor: vs, descricao: desc }); }
+      if (vc > 0) { const it = prev("#ccPrevCom"); if (it && it !== prev("#ccPrevSal")) await pagarItem(it, mm, vc, extra); else await addLanc({ ...base, categoria: "Comissão", valor: vc, descricao: `Comissão${c.empresa ? " " + c.empresa : ""}${comp ? " (" + comp + ")" : ""}`.slice(0, 80) }); }
+      $("#dlg").close(); toast(vc > 0 && vs > 0 ? `${rotSal} e comissão lançados.` : `${rotSal} lançado.`);
+      mostrarPlanoPagamento(pp, mm, vs + vc, rotSal);
+    } catch (err) { okB.disabled = false; toast("Não foi possível salvar."); }
+  };
 }
 async function verComprovante(id) {
   const dlg = $("#dlg");
