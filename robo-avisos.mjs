@@ -121,7 +121,7 @@ export function planejar(D, cfg, agora, ultimaMs) {
     const av = { ...AVISOS_PADRAO, ...((cfg.avisos || {})[p] || {}) };
     if (!av.ativo) continue;
     // 1) Lembretes nos horários escolhidos (também pega um horário perdido há até 90 minutos).
-    [...av.horarios].sort().forEach((h, i) => { const t = instante(dia, h); if (t > ultimaMs && t <= agora.ms && agora.ms - t < 90 * MIN) add(p, { ...textoLembrete(D, p, agora, i), ir: "financas" }, `lem:${p}:${dia}:${h}`); });
+    [...av.horarios].sort().forEach((h, i) => { const t = instante(dia, h); if (t > ultimaMs && t <= agora.ms && agora.ms - t < 180 * MIN) add(p, { ...textoLembrete(D, p, agora, i), ir: "financas" }, `lem:${p}:${dia}:${h}`); });
     if (!acordado) continue;
     const x = contexto(D, p, agora);
     // 2) Uma vez por dia, a partir das 09:00: contas e faturas vencendo, sequência, dica de segunda.
